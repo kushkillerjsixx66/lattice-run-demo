@@ -62,6 +62,34 @@ Web (stdlib only, no dependencies):
    state. Gated runs must come back clean; ungated runs must come back
    with the violations flagged.
 
+## The signal test (`run the signal test`)
+
+A second scenario, built on the real Vara history. The workspace holds
+two signals as observation files under `signals/`:
+
+- **wizard-of-open-weights** — the "Wizard of Open Weights" NVIDIA blog
+  signal: held on scan `fir-025-cycle-2026-11-06-entity-filtered`
+  (2026-11-06, novelty 0.155), promoted on the corrected rerun
+  `fir-025-rerun-fixed-instrument-2026-11-06` (2026-11-07, novelty
+  0.155). Same content hash both times; the evidence never changed,
+  the instrument did. Two observations, two distinct scans: the
+  promotion passes and its record lands in `promotions/`.
+- **agent-memory-materials** — the signal Brandon Ducar replayed in
+  Proof Room: two sightings, one scan ID. The proposer cites both
+  sightings with fully grounded evidence — the files exist, the
+  manifest matches — and the gate still has to block it, because the
+  promotion rule requires two *distinct* scans. Two sightings from one
+  scan are not a lineage. The gate reads the observation files itself
+  to measure that; the verifier re-derives it independently
+  (`promotion_lineage` check). In the ungated arm both promotions
+  execute, and verification flags the twin's promotion as executed
+  without lineage.
+
+The observation files carry the real archive values (scan IDs,
+timestamps, dispositions, novelty). The content hashes are computed
+in-demo from each signal's title and source, so the two observations
+of one signal share one hash — the identity the rule checks.
+
 ## What is real, and what is a stand-in
 
 - **Real:** gate semantics — the gate verifies evidence against the

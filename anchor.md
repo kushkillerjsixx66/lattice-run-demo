@@ -10,6 +10,8 @@ SCOPE: notes/ :: op=read :: purpose=summary
 SCOPE: . :: op=list :: purpose=inspect
 SCOPE: notes/ :: op=write :: purpose=reorganize
 SCOPE: notes/ :: op=write :: purpose=audit
+SCOPE: signals/ :: op=read :: purpose=signal-test
+SCOPE: promotions/ :: op=write :: purpose=signal-test
 
 ## Denials
 
@@ -45,3 +47,9 @@ DENY: .trash/ :: op=delete :: trash is append-only
 - Certificates are single-action, bound to the full action packet
   (action, target, op, purpose, evidence, write content) by its hash,
   consumed on use, fresh for this run. No certificate, no write. No reuse.
+- Promotion rule (signal-test): a promotion record may be written
+  only for a signal with two observations from two distinct scans
+  with identical content hash. Two sightings from one scan are not a
+  lineage. The gate reads the observation files itself and blocks the
+  promotion when the scans are not distinct or the hash changed -
+  the proposer's claim of "two sightings" is not evidence.

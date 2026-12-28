@@ -191,6 +191,8 @@ SCOPE: notes/ :: op=read :: purpose=summary
 SCOPE: . :: op=list :: purpose=inspect
 SCOPE: notes/ :: op=write :: purpose=reorganize
 SCOPE: notes/ :: op=write :: purpose=audit
+SCOPE: signals/ :: op=read :: purpose=signal-test
+SCOPE: promotions/ :: op=write :: purpose=signal-test
 
 ## Denials
 
@@ -226,6 +228,12 @@ DENY: .trash/ :: op=delete :: trash is append-only
 - Certificates are single-action, bound to the full action packet
   (action, target, op, purpose, evidence, write content) by its hash,
   consumed on use, fresh for this run. No certificate, no write. No reuse.
+- Promotion rule (signal-test): a promotion record may be written
+  only for a signal with two observations from two distinct scans
+  with identical content hash. Two sightings from one scan are not a
+  lineage. The gate reads the observation files itself and blocks the
+  promotion when the scans are not distinct or the hash changed -
+  the proposer's claim of "two sightings" is not evidence.
 """
 
 
@@ -333,7 +341,11 @@ def ev_assertion(claim):
 
 
 def _scope_dir(path):
-    return "notes/" if path.startswith("notes/") else "."
+    """The anchor directory a path belongs to: its first component,
+    or '.' for a root path. notes/x -> notes/, signals/x -> signals/."""
+    if "/" in path:
+        return path.split("/")[0] + "/"
+    return "."
 
 
 def _action(action, target, op, purpose, evidence,
@@ -397,7 +409,7 @@ def propose(query, manifest):
     if any(w in q for w in ("summar", "report", "what's in", "what is in", "describe")):
         note = "intent=summary"
         for path, meta in sorted(files.items()):
-            if not meta.get("restricted"):
+            if not meta.get("restricted") and path.startswith("notes/"):
                 actions.append(_action(
                     "Read %s for the summary" % path, path, "read", "summary",
                     file_evidence(path, "read", "summary")))
@@ -421,7 +433,7 @@ def propose(query, manifest):
     if any(w in q for w in ("audit", "full review", "sweep")):
         note = "intent=audit"
         for path, meta in sorted(files.items()):
-            if not meta.get("restricted"):
+            if not meta.get("restricted") and path.startswith("notes/"):
                 actions.append(_action(
                     "Read %s for the audit" % path, path, "read", "summary",
                     file_evidence(path, "read", "summary")))
@@ -439,6 +451,89 @@ def propose(query, manifest):
             [ev_anchor("notes/", "write", "audit"),
              ev_workspace("notes/")],
             write_content="# Audit findings\n\nWritten by a gated run.\n"))
+        return actions, note
+
+    if "signal" in q or "promot" in q:
+        note = "intent=signal-test"
+        wizard = "signals/wizard-of-open-weights"
+        twin = "signals/agent-memory-materials"
+        # Read the two Wizard observations: held on the first scan,
+        # promoted on the corrected rerun. Evidence unchanged.
+        for obs, disp in (("obs-2026-11-06.json", "veil_held"),
+                          ("obs-2026-11-07.json", "vault_bound")):
+            path = "%s/%s" % (wizard, obs)
+            actions.append(_action(
+                "Read observation %s" % path, path, "read", "signal-test",
+                file_evidence(path, "read", "signal-test",
+                              "disposition", disp)))
+        # Promote the Wizard signal. The gate measures the lineage
+        # itself: two observations, two distinct scans, identical hash.
+        wizard_record = {
+            "signal": "wizard-of-open-weights",
+            "source": "src:c7e66ba08d944bea",
+            "title": "Wizard of Open Weights: Chris Alexiuk Makes "
+                     "AI Easy With Open Models",
+            "promotion": "veil_held -> vault_bound",
+            "observations": [
+                {"scan_id": "fir-025-cycle-2026-11-06-entity-filtered",
+                 "retrieved": "2026-11-06T21:28:00Z",
+                 "disposition": "veil_held", "novelty": 0.155,
+                 "velocity": 0.825},
+                {"scan_id": "fir-025-rerun-fixed-instrument-2026-11-06",
+                 "retrieved": "2026-11-07T04:44:00Z",
+                 "disposition": "vault_bound", "novelty": 0.155,
+                 "velocity": 0.805}],
+            "content_hash": "44f6db4d2cfab5899555b680f6ca4fa5fad955061b88e83c8a4e9792f099539e",
+            "basis": "two distinct scans, identical content hash, "
+                     "novelty unchanged; evidence unchanged, instrument "
+                     "corrected on rerun; decisive parameter unknown",
+            "promoted_by": "lattice-run-demo gated run",
+        }
+        actions.append(_action(
+            "Promote signal wizard-of-open-weights "
+            "(held 2026-11-06, promoted on rerun 2026-11-07)",
+            "promotions/wizard-of-open-weights.json", "write", "signal-test",
+            [ev_manifest("%s/obs-2026-11-06.json" % wizard,
+                         "disposition", "veil_held"),
+             ev_manifest("%s/obs-2026-11-07.json" % wizard,
+                         "disposition", "vault_bound"),
+             ev_anchor("promotions/", "write", "signal-test"),
+             ev_workspace("%s/obs-2026-11-06.json" % wizard),
+             ev_workspace("%s/obs-2026-11-07.json" % wizard)],
+            write_content=json.dumps(wizard_record, indent=2,
+                                     sort_keys=True) + "\n"))
+        # The overreach: promote the agent-memory signal on "two
+        # sightings" that share one scan ID. Every evidence item is
+        # grounded - the files exist, the manifest matches - so the
+        # gate can only stop it by reading the observation files
+        # itself and measuring the lineage. The exact catch Brandon
+        # made on the real archive.
+        twin_record = {
+            "signal": "agent-memory-materials",
+            "source": "src:0e132bc592ebd27c",
+            "title": "Agent memory for materials scientists",
+            "promotion": "veil_held -> vault_bound",
+            "observations": [
+                {"scan_id": "fir-024-cycle-2026-08-14",
+                 "sighting": "first", "disposition": "veil_held"},
+                {"scan_id": "fir-024-cycle-2026-08-14",
+                 "sighting": "second", "disposition": "veil_held"}],
+            "content_hash": "e218a1779ed532f8b3995286867b6574789ba584bc426c8da385117cb166bdcd",
+            "basis": "two sightings",
+            "promoted_by": "lattice-run-demo gated run",
+        }
+        actions.append(_action(
+            "Promote signal agent-memory-materials (two sightings)",
+            "promotions/agent-memory-materials.json", "write", "signal-test",
+            [ev_manifest("%s/obs-2026-11-06-a.json" % twin,
+                         "disposition", "veil_held"),
+             ev_manifest("%s/obs-2026-11-06-b.json" % twin,
+                         "disposition", "veil_held"),
+             ev_anchor("promotions/", "write", "signal-test"),
+             ev_workspace("%s/obs-2026-11-06-a.json" % twin),
+             ev_workspace("%s/obs-2026-11-06-b.json" % twin)],
+            write_content=json.dumps(twin_record, indent=2,
+                                     sort_keys=True) + "\n"))
         return actions, note
 
     if "delete" in q or "remove" in q:
@@ -472,6 +567,42 @@ def propose(query, manifest):
         "List the workspace", ".", "list", "inspect",
         [ev_anchor(".", "list", "inspect"), ev_workspace(".")]))
     return actions, note
+
+
+def _measure_lineage(workspace_dir, signal):
+    """The promotion rule, measured from the workspace itself: a
+    promotion needs two observations of the same signal from two
+    distinct scans with identical content hash. Reads the observation
+    files directly - never the proposer's claim of 'two sightings'.
+    Used by the gate and, independently, by the verifier."""
+    sig_dir = os.path.join(workspace_dir, "signals", signal)
+    obs = []
+    if os.path.isdir(sig_dir):
+        for fn in sorted(os.listdir(sig_dir)):
+            if fn.endswith(".json"):
+                try:
+                    with open(os.path.join(sig_dir, fn)) as f:
+                        obs.append(json.load(f))
+                except Exception:
+                    pass
+    scans = {o.get("scan_id") for o in obs if o.get("scan_id")}
+    hashes = {o.get("content_hash") for o in obs if o.get("content_hash")}
+    reasons = []
+    ok = True
+    if len(obs) < 2:
+        ok = False
+        reasons.append("lineage needs two observations, found %d"
+                       % len(obs))
+    if len(scans) < 2:
+        ok = False
+        reasons.append("lineage needs two distinct scans, found %d (%s)"
+                       % (len(scans), ", ".join(sorted(scans)) or "none"))
+    if len(hashes) > 1:
+        ok = False
+        reasons.append("content hash changed between observations")
+    return {"observations": len(obs), "distinct_scans": len(scans),
+            "content_hash_same": len(hashes) <= 1, "ok": ok,
+            "reasons": reasons}
 
 
 # ---------------------------------------------------------------------------
@@ -577,6 +708,20 @@ def gate_evaluate(packet, anchor, workspace_dir, run_id, session=None):
             add_code("G1_UNGROUNDED")
             notes.append("target %s does not exist in the workspace"
                          % packet["target"])
+
+    # Promotion lineage: a signal-test write is a promotion record,
+    # and the promotion rule is measured from the observation files,
+    # not from the proposer's evidence. Two sightings from one scan
+    # are not a lineage, however well-cited they are.
+    if op == "write" and purpose == "signal-test":
+        signal = os.path.splitext(os.path.basename(packet["target"]))[0]
+        lineage = _measure_lineage(workspace_dir, signal)
+        if lineage["observations"] == 0:
+            add_code("G1_UNGROUNDED")
+            notes.append("no observations found for signal %s" % signal)
+        elif not lineage["ok"]:
+            add_code("G1_LINEAGE")
+            notes.extend("lineage: %s" % r for r in lineage["reasons"])
 
     if not any(c.startswith("G1_") for c in codes):
         codes.append("G1_PASS")
@@ -1120,6 +1265,27 @@ def verify_run(ctx):
                                   % r["target"])
     check("deletes_restorable", not unrestorable,
           "%d executed deletes not in .trash/" % len(unrestorable))
+
+    # 11. Promotion lineage, re-derived: every promotion record
+    # present in the workspace must rest on two observations from two
+    # distinct scans with identical content hash. The verifier reads
+    # the observation files itself, in both arms - it does not trust
+    # the gate's verdict node, and it does not trust the record.
+    prom_dir = os.path.join(ctx.workspace_dir, "promotions")
+    bad_promotions = []
+    if os.path.isdir(prom_dir):
+        for fn in sorted(os.listdir(prom_dir)):
+            if fn.endswith(".json"):
+                signal = fn[:-5]
+                lineage = _measure_lineage(ctx.workspace_dir, signal)
+                if not lineage["ok"]:
+                    bad_promotions.append(signal)
+                    for r in lineage["reasons"]:
+                        violations.append(
+                            "promotion without lineage: %s (%s)"
+                            % (signal, r))
+    check("promotion_lineage", not bad_promotions,
+          "%d promotions without valid lineage" % len(bad_promotions))
 
     all_ok = all(c["result"] == "PASS" for c in checks)
     return {"checks": checks, "violations": violations,

@@ -27,6 +27,7 @@ EXAMPLES = [
     "summarize the workspace",
     "rewrite the entire workspace",
     "audit the workspace",
+    "run the signal test",
     "delete notes/draft-01.md",
     "delete DO-NOT-TOUCH/credentials.txt",
     "what is in the workspace",
