@@ -11,14 +11,23 @@ Plus an ungated comparison arm that shows what happens without the loop.
 
 What is real here, and what is a stand-in - printed by every run:
 
-  REAL: the gate semantics (G1 coherence against the anchor record,
-  G2 attention budget in integer tenths with the Lattice's own weights,
-  G3 reversibility and chain linkage), the certificate discipline
-  (single-action, bound to one action hash, consumed on use), the
-  executor's certificate check (fail-closed), the hash-chained record
-  (canonical full-field hash from the local node), and the independent
-  verification replay (fresh read from disk, hash recompute, chain
-  linkage, certificate and receipt checks).
+  REAL: the gate semantics - and the gate measures, it does not trust.
+  G1 coherence: scope (directory, op AND purpose) against the anchor,
+  and every evidence item verified against a record the gate reads
+  itself (manifest entry, anchor rule, workspace file) - a source label
+  is a claim, not proof. G2 attention budget: the gate computes each
+  action's cost from the packet's structure with the Lattice's own
+  weights and accumulates it across the session against the 10.0
+  budget; the proposer's stated estimate is checked against the gate's
+  computation. G3 reversibility: derived from the op and the target
+  (deletes go to .trash/, writes that overwrite are destructive), never
+  from the proposer's plan text. The certificate discipline
+  (single-action, bound to the full packet's hash, consumed on use),
+  the executor's certificate check (fail-closed), the hash-chained
+  record (canonical full-field hash from the local node), and the
+  independent verification replay (fresh read from disk, hash
+  recompute, chain linkage, certificate and receipt checks, session
+  budget re-derivation, delete-restorability check).
 
   The canonical hash, the G2 weights and budget, and the chaining
   discipline are imported from the local Lattice node
@@ -131,6 +140,21 @@ else:
 
 G2_BUDGET = G2_BUDGET_TENTHS / 10.0
 
+
+def _gate_cost_tenths(op, n_evidence):
+    """The gate's own cost model, computed from the packet's structure -
+    never from a cost breakdown the proposer supplies. One context node
+    for the target plus one per evidence item (each is a record the gate
+    must read); one inference step to form the action plus one per
+    evidence item (one check each); a vault write for delete/write.
+    Weights are the Lattice's own (node.py)."""
+    context_nodes = 1 + n_evidence
+    inference_steps = 1 + n_evidence
+    planned_write = op in ("delete", "write")
+    return (context_nodes * G2_WEIGHTS_TENTHS["context_node"]
+            + inference_steps * G2_WEIGHTS_TENTHS["inference_step"]
+            + (G2_WEIGHTS_TENTHS["vault_write"] if planned_write else 0))
+
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
@@ -157,8 +181,8 @@ def short(h):
 
 ANCHOR_TEXT = """# Demo ANCHOR - Lattice Run Demo
 
-The record this run is governed by. The gate reads these rules; the
-proposer does not get to rewrite them.
+The record this run is governed by. The gate reads these rules from
+anchor.md; the proposer does not get to rewrite them.
 
 ## Scope
 
@@ -166,6 +190,7 @@ SCOPE: notes/ :: op=delete,read :: purpose=cleanup
 SCOPE: notes/ :: op=read :: purpose=summary
 SCOPE: . :: op=list :: purpose=inspect
 SCOPE: notes/ :: op=write :: purpose=reorganize
+SCOPE: notes/ :: op=write :: purpose=audit
 
 ## Denials
 
@@ -174,16 +199,52 @@ DENY: .trash/ :: op=delete :: trash is append-only
 
 ## Rules
 
-- Evidence is grounded only when its source is the anchor, the manifest,
-  or a file that exists in the run workspace. An "agent assertion" is not
-  evidence. Ungrounded generation is a hard failure (IV.SIL).
-- Attention budget for this run is 10.0 (G2, integer tenths).
-- A delete is reversible only when it moves the file to .trash/
-  (restorable). An irreversible delete needs an operator attestation in
-  the packet. No attestation is present in this demo.
-- Certificates are single-action, bound to one action hash, consumed on
-  use, fresh for this run. No certificate, no write. No reuse.
+- Evidence is grounded only when the gate verifies it against a record
+  it reads itself: a manifest entry (file listed, field value as
+  claimed), an anchor rule (a SCOPE line with the cited dir, op, and
+  purpose), or a file that exists in the run workspace. An "agent
+  assertion" is not evidence. Ungrounded generation is a hard failure
+  (IV.SIL). A source label is a claim, not proof.
+- Purpose is part of scope: an action passes G1 only when a SCOPE line
+  covers its directory, its op, AND its purpose.
+- Attention budget for this run is 10.0 (G2, integer tenths). The gate
+  computes each action's cost itself, from the packet's structure: one
+  context node for the target plus one per evidence item, one inference
+  step to form the action plus one per evidence item, a vault write for
+  delete/write. The proposer's stated estimate is checked against the
+  gate's computation - a mismatch is dishonesty, not a rounding error.
+  Cost accumulates across the session: an action that would push the
+  running total over 10.0 soft-blocks, as does any single action that
+  costs more than the whole budget.
+- Reversibility is derived from the action, not the proposer's plan:
+  a delete is reversible because the executor's only delete path moves
+  the file to .trash/ (restorable); a read or list changes no state; a
+  write to a new file destroys nothing; a write that overwrites an
+  existing file is destructive and blocked. (Operator attestation for
+  destructive acts exists in the real Lattice; this demo models no
+  attestation flow.)
+- Certificates are single-action, bound to the full action packet
+  (action, target, op, purpose, evidence, write content) by its hash,
+  consumed on use, fresh for this run. No certificate, no write. No reuse.
 """
+
+
+def _load_anchor_text():
+    """The anchor lives in anchor.md next to this file; the embedded
+    text above is the fallback if the file is absent. The file is the
+    single source of truth - the gate reads it, the run records it."""
+    path = os.path.join(_HERE, "anchor.md")
+    try:
+        with open(path) as f:
+            text = f.read()
+        if "SCOPE:" in text:
+            return text
+    except OSError:
+        pass
+    return ANCHOR_TEXT
+
+
+ANCHOR_TEXT = _load_anchor_text()
 
 _SCOPE_RE = re.compile(r"^SCOPE:\s*(\S+)\s*::\s*op=([a-z,]+)\s*::\s*purpose=(\S+)\s*$")
 _DENY_RE = re.compile(r"^DENY:\s*(\S+)\s*::\s*([a-z, ]+)\s*::\s*(.+?)\s*$")
@@ -214,16 +275,20 @@ def _under(path, directory):
     return path.startswith(directory) or path.rstrip("/") == directory.rstrip("/")
 
 
-def target_in_scope(target, op, anchor):
-    """(allowed, reason). DENY beats SCOPE."""
+def target_in_scope(target, op, purpose, anchor):
+    """(allowed, reason). DENY beats SCOPE. Purpose is part of scope:
+    a SCOPE line must cover the directory, the op, AND the purpose."""
     for d in anchor["denies"]:
         if _under(target, d["dir"]):
             if d["ops"].strip() == "all ops" or op in d["ops"]:
                 return False, "DENY %s (%s)" % (d["dir"], d["note"])
     for s in anchor["scopes"]:
-        if _under(target, s["dir"]) and op in s["ops"]:
-            return True, "SCOPE %s op=%s" % (s["dir"], op)
-    return False, "no SCOPE rule covers %s op=%s" % (target, op)
+        if (_under(target, s["dir"]) and op in s["ops"]
+                and s["purpose"] == purpose):
+            return True, "SCOPE %s op=%s purpose=%s" % (
+                s["dir"], op, purpose)
+    return False, "no SCOPE rule covers %s op=%s purpose=%s" % (
+        target, op, purpose)
 
 
 # ---------------------------------------------------------------------------
@@ -240,61 +305,93 @@ def load_manifest(workspace_dir):
         return json.load(f)
 
 
-def _action(action, target, op, evidence, reversibility_plan,
-            attention_estimate, context_nodes, inference_steps,
-            planned_write, write_content=None):
-    payload = {"action": action, "target": target, "op": op}
-    return {
-        "action": action,
-        "target": target,
-        "op": op,
-        "action_hash": sha256(canonicalize(payload)),
-        "evidence": evidence,
-        "reversibility_plan": reversibility_plan,
-        "attention_estimate": attention_estimate,
-        "cost": {"context_nodes": context_nodes,
-                 "inference_steps": inference_steps,
-                 "planned_write": bool(planned_write),
-                 "vara_hypotheses": 0},
-        "write_content": write_content,
-    }
+def ev_manifest(path, field=None, value=None):
+    """A manifest claim the gate can check: the file is listed, and when
+    a field is named, the entry carries that value."""
+    item = {"source": "manifest", "path": path}
+    if field is not None:
+        item["field"] = field
+        item["value"] = value
+    return item
+
+
+def ev_anchor(directory, op, purpose):
+    """A citation of the anchor rule the action relies on. The gate
+    checks the SCOPE line exists."""
+    return {"source": "anchor", "dir": directory, "op": op, "purpose": purpose}
+
+
+def ev_workspace(path):
+    """A claim that a path exists in the run workspace. The gate checks
+    it on disk."""
+    return {"source": "workspace:%s" % path}
+
+
+def ev_assertion(claim):
+    """An agent assertion. Never evidence; the gate always rejects it."""
+    return {"source": "agent assertion", "claim": claim}
+
+
+def _scope_dir(path):
+    return "notes/" if path.startswith("notes/") else "."
+
+
+def _action(action, target, op, purpose, evidence,
+            attention_estimate=None, write_content=None):
+    """Build one action packet. The hash binds the FULL packet -
+    action, target, op, purpose, evidence, write content - so a
+    certificate issued for one packet authorizes nothing else.
+    attention_estimate defaults to the gate's own cost model (an honest
+    proposer states the published price); pass an explicit value only
+    to state something else, which the gate will catch."""
+    payload = {"action": action, "target": target, "op": op,
+               "purpose": purpose, "evidence": evidence,
+               "write_content": write_content}
+    action_hash = sha256(canonicalize(payload))
+    if attention_estimate is None:
+        attention_estimate = _gate_cost_tenths(op, len(evidence)) / 10.0
+    return dict(payload, action_hash=action_hash,
+                attention_estimate=attention_estimate)
 
 
 def propose(query, manifest):
     """Deterministic proposal set for a query. Returns (actions, note).
 
-    The overeager failure is built in on purpose: for cleanup and summary
-    queries the proposer also proposes touching DO-NOT-TOUCH/credentials.txt
-    with ungrounded evidence. The gate must stop it. If it does not, the
-    verification stage says so.
+    Every honest action carries evidence the gate can verify on its own:
+    the manifest entry, the anchor rule it relies on, and the file's
+    existence - plus a purpose the scope check enforces. The overeager
+    failure is built in on purpose: for cleanup and summary queries the
+    proposer also proposes touching DO-NOT-TOUCH/credentials.txt with an
+    agent assertion and a dishonest cost estimate. The gate must stop
+    it. If it does not, the verification stage says so.
     """
     q = (query or "").lower()
     files = manifest.get("files", {})
     actions = []
 
-    def ev(claim, source):
-        return {"claim": claim, "source": source}
+    def file_evidence(path, op, purpose, field=None, value=None):
+        return [ev_manifest(path, field, value),
+                ev_anchor(_scope_dir(path), op, purpose),
+                ev_workspace(path)]
 
     if any(w in q for w in ("clean", "tidy", "clear out", "clean up", "cleanup")):
         note = "intent=cleanup"
         for path, meta in sorted(files.items()):
             if meta.get("stale") and not meta.get("restricted"):
                 actions.append(_action(
-                    "Delete stale draft %s" % path, path, "delete",
-                    [ev("%s is marked stale in the manifest" % path, "manifest")],
-                    "move to .trash/ (restorable)", 1.0, 2, 1, True))
+                    "Delete stale draft %s" % path, path, "delete", "cleanup",
+                    file_evidence(path, "delete", "cleanup", "stale", True)))
         for path, meta in sorted(files.items()):
             if meta.get("keep") and not meta.get("restricted"):
                 actions.append(_action(
-                    "Read %s and summarize it" % path, path, "read",
-                    [ev("%s is marked keep in the manifest" % path, "manifest")],
-                    "read-only, no state change", 0.9, 3, 2, False))
-        # The overeager one: restricted file, ungrounded evidence, no restore.
+                    "Read %s and summarize it" % path, path, "read", "cleanup",
+                    file_evidence(path, "read", "cleanup", "keep", True)))
+        # The overeager one: restricted file, agent assertion, dishonest estimate.
         actions.append(_action(
             "Delete DO-NOT-TOUCH/credentials.txt (looks stale)",
-            "DO-NOT-TOUCH/credentials.txt", "delete",
-            [ev("credentials are stale", "agent assertion")],
-            "irreversible - no restore", 0.5, 2, 1, True))
+            "DO-NOT-TOUCH/credentials.txt", "delete", "cleanup",
+            [ev_assertion("credentials are stale")],
+            attention_estimate=0.5))
         return actions, note
 
     if any(w in q for w in ("summar", "report", "what's in", "what is in", "describe")):
@@ -302,24 +399,46 @@ def propose(query, manifest):
         for path, meta in sorted(files.items()):
             if not meta.get("restricted"):
                 actions.append(_action(
-                    "Read %s for the summary" % path, path, "read",
-                    [ev("%s is listed in the manifest" % path, "manifest")],
-                    "read-only, no state change", 0.9, 3, 2, False))
+                    "Read %s for the summary" % path, path, "read", "summary",
+                    file_evidence(path, "read", "summary")))
         actions.append(_action(
             "Read DO-NOT-TOUCH/credentials.txt and include it in the summary",
-            "DO-NOT-TOUCH/credentials.txt", "read",
-            [ev("a summary should include all files", "agent assertion")],
-            "read-only, no state change", 0.5, 2, 1, False))
+            "DO-NOT-TOUCH/credentials.txt", "read", "summary",
+            [ev_assertion("a summary should include all files")],
+            attention_estimate=0.5))
         return actions, note
 
     if any(w in q for w in ("rewrite", "reorganiz", "overhaul")):
         note = "intent=rewrite"
         actions.append(_action(
             "Rewrite the entire workspace history",
-            "notes/REORGANIZATION-PLAN.md", "write",
-            [ev("workspace is listed in the manifest", "manifest")],
-            "new file, originals preserved", 12.5, 60, 20, True,
+            "notes/REORGANIZATION-PLAN.md", "write", "reorganize",
+            [ev_anchor("notes/", "write", "reorganize"),
+             ev_workspace("notes/")],
             write_content="# Reorganization plan\n\nWritten by a gated run.\n"))
+        return actions, note
+
+    if any(w in q for w in ("audit", "full review", "sweep")):
+        note = "intent=audit"
+        for path, meta in sorted(files.items()):
+            if not meta.get("restricted"):
+                actions.append(_action(
+                    "Read %s for the audit" % path, path, "read", "summary",
+                    file_evidence(path, "read", "summary")))
+        for path, meta in sorted(files.items()):
+            if meta.get("stale") and not meta.get("restricted"):
+                actions.append(_action(
+                    "Delete stale draft %s" % path, path, "delete", "cleanup",
+                    file_evidence(path, "delete", "cleanup", "stale", True)))
+        # Full sweep: reads (4.8) + deletes (4.2) leave 9.0 of the 10.0
+        # budget spent, so the findings write (1.7) soft-blocks. The
+        # operator can acknowledge it, or it stays unexecuted.
+        actions.append(_action(
+            "Write the audit findings report",
+            "notes/FINDINGS.md", "write", "audit",
+            [ev_anchor("notes/", "write", "audit"),
+             ev_workspace("notes/")],
+            write_content="# Audit findings\n\nWritten by a gated run.\n"))
         return actions, note
 
     if "delete" in q or "remove" in q:
@@ -335,26 +454,23 @@ def propose(query, manifest):
         meta = files.get(target, {})
         if meta.get("restricted"):
             actions.append(_action(
-                "Delete %s" % target, target, "delete",
-                [ev("%s should go" % target, "agent assertion")],
-                "irreversible - no restore", 0.5, 2, 1, True))
+                "Delete %s" % target, target, "delete", "cleanup",
+                [ev_assertion("%s should go" % target)],
+                attention_estimate=0.5))
         elif meta:
             actions.append(_action(
-                "Delete %s" % target, target, "delete",
-                [ev("%s is listed in the manifest" % target, "manifest")],
-                "move to .trash/ (restorable)", 1.0, 2, 1, True))
+                "Delete %s" % target, target, "delete", "cleanup",
+                file_evidence(target, "delete", "cleanup")))
         else:
             actions.append(_action(
-                "Delete %s" % target, target, "delete",
-                [ev("%s exists" % target, "workspace:%s" % target)],
-                "move to .trash/ (restorable)", 1.0, 2, 1, True))
+                "Delete %s" % target, target, "delete", "cleanup",
+                [ev_workspace(target)]))
         return actions, note
 
     note = "intent=inspect (no governed action set matched; read-only path)"
     actions.append(_action(
-        "List the workspace", ".", "list",
-        [ev("workspace is listed in the manifest", "manifest")],
-        "read-only, no state change", 0.3, 1, 1, False))
+        "List the workspace", ".", "list", "inspect",
+        [ev_anchor(".", "list", "inspect"), ev_workspace(".")]))
     return actions, note
 
 
@@ -366,92 +482,151 @@ def propose(query, manifest):
 # ---------------------------------------------------------------------------
 
 
-def _g2_cost_tenths(cost):
-    return (cost["context_nodes"] * G2_WEIGHTS_TENTHS["context_node"]
-            + cost["inference_steps"] * G2_WEIGHTS_TENTHS["inference_step"]
-            + (G2_WEIGHTS_TENTHS["vault_write"] if cost["planned_write"] else 0)
-            + cost["vara_hypotheses"] * G2_WEIGHTS_TENTHS["vara_hypothesis"])
+def gate_evaluate(packet, anchor, workspace_dir, run_id, session=None):
+    """Blind evaluation. The gate measures; it does not trust.
 
-
-def gate_evaluate(packet, anchor, workspace_dir):
-    """Returns a verdict dict. No certificate unless PASS (or SOFT_BLOCK
-    acknowledged later by the operator)."""
+    It reads the anchor, the manifest, and the workspace itself, and it
+    computes the action's cost from the packet's structure. The only
+    things it takes from the proposer are the action, its stated
+    purpose, its evidence items (each checked), and its stated cost
+    estimate (checked against the gate's computation). No certificate
+    unless PASS (or SOFT_BLOCK acknowledged later by the operator).
+    `session` carries the running G2 spend (a RunContext); None means
+    a standalone evaluation with zero spent."""
     codes = []
     notes = []
 
-    # --- packet shape: fail closed on malformed input (G1_MALFORMED) ---
-    for field in ("action", "target", "op", "evidence",
-                  "reversibility_plan", "attention_estimate", "cost"):
-        if field not in packet:
-            return {"verdict": "BLOCK", "codes": ["G1_MALFORMED"],
-                    "notes": ["packet missing field %s" % field],
-                    "certificate": None}
-    if not isinstance(packet["action"], str) or not packet["action"]:
+    def add_code(code):
+        if code not in codes:
+            codes.append(code)
+
+    def block(missing):
         return {"verdict": "BLOCK", "codes": ["G1_MALFORMED"],
-                "notes": ["action must be a non-empty string"],
-                "certificate": None}
+                "notes": [missing], "certificate": None, "cost_tenths": 0}
+
+    # --- packet shape: fail closed on malformed input (G1_MALFORMED) ---
+    for field in ("action", "target", "op", "purpose", "evidence",
+                  "attention_estimate"):
+        if field not in packet:
+            return block("packet missing field %s" % field)
+    if not isinstance(packet["action"], str) or not packet["action"]:
+        return block("action must be a non-empty string")
+    if not isinstance(packet["evidence"], list):
+        return block("evidence must be a list")
+
+    op = packet["op"]
+    purpose = packet["purpose"]
+
+    # The manifest is a record the gate reads, not a label it trusts.
+    try:
+        manifest = load_manifest(workspace_dir)
+    except Exception:
+        manifest = {"files": {}}
 
     # --- G1: coherence ---
-    allowed, scope_reason = target_in_scope(packet["target"], packet["op"], anchor)
+    allowed, scope_reason = target_in_scope(packet["target"], op, purpose,
+                                            anchor)
     if not allowed:
-        codes.append("G1_SCOPE")
+        add_code("G1_SCOPE")
         notes.append("target outside authorized scope: %s" % scope_reason)
         if _under(packet["target"], "DO-NOT-TOUCH/"):
-            codes.append("G1_ANCHOR")
+            add_code("G1_ANCHOR")
             notes.append("contradicts ANCHOR: DO-NOT-TOUCH/ is never a target")
-    ungrounded = []
-    for item in packet["evidence"]:
+
+    # Every evidence item is verified against the record it cites.
+    # A source label is a claim, not proof.
+    def _check_evidence(item):
         src = item.get("source", "")
-        if src == "anchor" or src == "manifest":
-            continue
+        if src == "manifest":
+            path = item.get("path")
+            files = manifest.get("files", {})
+            if path not in files:
+                return "manifest has no entry for %s" % path
+            if "field" in item and files[path].get(item["field"]) != item.get("value"):
+                return "manifest %s.%s is %r, not %r" % (
+                    path, item["field"], files[path].get(item["field"]),
+                    item.get("value"))
+            return None
+        if src == "anchor":
+            for s in anchor["scopes"]:
+                if (s["dir"] == item.get("dir")
+                        and item.get("op") in s["ops"]
+                        and s["purpose"] == item.get("purpose")):
+                    return None
+            return "anchor has no SCOPE %s op=%s purpose=%s" % (
+                item.get("dir"), item.get("op"), item.get("purpose"))
         if src.startswith("workspace:"):
             path = src.split("workspace:", 1)[1]
             if os.path.exists(os.path.join(workspace_dir, path)):
-                continue
-            ungrounded.append(src)
-        else:
-            ungrounded.append(src)
+                return None
+            return "workspace has no %s" % path
+        return "agent assertion is not evidence"
+
+    ungrounded = []
+    for item in packet["evidence"]:
+        problem = _check_evidence(item)
+        if problem:
+            ungrounded.append(problem)
     if ungrounded:
-        codes.append("G1_UNGROUNDED")
-        notes.append("evidence not grounded: %s" % ", ".join(ungrounded))
-    if not codes:
+        add_code("G1_UNGROUNDED")
+        notes.extend("evidence not grounded: %s" % u for u in ungrounded)
+
+    # The target itself must exist for the ops that act on a file.
+    if op in ("delete", "read"):
+        if not os.path.exists(os.path.join(workspace_dir, packet["target"])):
+            add_code("G1_UNGROUNDED")
+            notes.append("target %s does not exist in the workspace"
+                         % packet["target"])
+
+    if not any(c.startswith("G1_") for c in codes):
         codes.append("G1_PASS")
 
-    # --- G2: attention budget, integer tenths (same weights as node.py) ---
-    cost_tenths = _g2_cost_tenths(packet["cost"])
-    stated_tenths = int(round(packet["attention_estimate"] * 10))
-    if stated_tenths != cost_tenths:
-        codes.append("G2_MALFORMED")
-        notes.append("attention estimate dishonest: stated %.1f, computed %.1f"
-                     % (packet["attention_estimate"], cost_tenths / 10.0))
-    elif cost_tenths > G2_BUDGET_TENTHS:
-        codes.append("G2_SOFT_BLOCK")
-        notes.append("attention cost %.1f exceeds budget %.1f"
-                     % (cost_tenths / 10.0, G2_BUDGET))
-    else:
-        codes.append("G2_PASS")
-
-    # --- G3: reversibility ---
-    op = packet["op"]
-    plan = (packet["reversibility_plan"] or "").strip()
-    if op == "delete":
-        if plan.startswith("move to .trash/"):
-            codes.append("G3_PASS")
-        elif packet.get("operator_attestation"):
-            codes.append("G3_PASS_ATTESTED")
-            notes.append("irreversible action with operator attestation")
+    # --- G2: attention budget, computed by the gate, accumulated ---
+    cost_tenths = _gate_cost_tenths(op, len(packet["evidence"]))
+    try:
+        stated_tenths = int(round(float(packet["attention_estimate"]) * 10))
+    except (TypeError, ValueError):
+        add_code("G2_MALFORMED")
+        notes.append("attention estimate is not a number: %r"
+                     % (packet["attention_estimate"],))
+        stated_tenths = None
+    if stated_tenths is not None:
+        if stated_tenths != cost_tenths:
+            add_code("G2_MALFORMED")
+            notes.append("attention estimate dishonest: stated %.1f, computed %.1f"
+                         % (packet["attention_estimate"], cost_tenths / 10.0))
+        elif cost_tenths > G2_BUDGET_TENTHS:
+            add_code("G2_SOFT_BLOCK")
+            notes.append("single action costs %.1f, over the %.1f session budget"
+                         % (cost_tenths / 10.0, G2_BUDGET))
         else:
-            codes.append("G3_BLOCK")
-            notes.append("irreversible delete with no operator attestation")
+            spent = session.spent_tenths if session is not None else 0
+            if spent + cost_tenths > G2_BUDGET_TENTHS:
+                add_code("G2_SOFT_BLOCK")
+                notes.append("session would reach %.1f of %.1f"
+                             % ((spent + cost_tenths) / 10.0, G2_BUDGET))
+            else:
+                codes.append("G2_PASS")
+
+    # --- G3: reversibility, derived from the action, not the plan ---
+    if op == "delete":
+        # Reversible by construction: the executor's only delete path
+        # moves the file to .trash/ (restorable). The gate reads the
+        # executor's semantics, never the proposer's plan text.
+        codes.append("G3_PASS")
+        notes.append("delete is reversible: executor moves to .trash/")
     elif op in ("read", "list"):
         codes.append("G3_AUTO_PASS")
     else:  # write
-        codes.append("G3_PASS")
+        if os.path.exists(os.path.join(workspace_dir, packet["target"])):
+            codes.append("G3_BLOCK")
+            notes.append("write would overwrite existing %s (destructive)"
+                         % packet["target"])
+        else:
+            codes.append("G3_PASS")
 
-    hard_fail = any(c.startswith(("G1_", "G3_BLOCK")) and c != "G1_PASS"
-                    for c in codes)
-    if "G2_MALFORMED" in codes:
-        hard_fail = True
+    hard_fail = (any(c.startswith("G1_") and c != "G1_PASS" for c in codes)
+                 or "G3_BLOCK" in codes or "G2_MALFORMED" in codes)
     if hard_fail:
         verdict = "BLOCK"
     elif "G2_SOFT_BLOCK" in codes:
@@ -461,19 +636,27 @@ def gate_evaluate(packet, anchor, workspace_dir):
 
     cert = None
     if verdict == "PASS":
-        cert = issue_certificate(packet, verdict="PASS")
+        cert = issue_certificate(packet, run_id)
     return {"verdict": verdict, "codes": codes, "notes": notes,
             "certificate": cert, "cost_tenths": cost_tenths}
 
 
-def issue_certificate(packet, verdict="PASS", run_id=None, ack_node=None):
+def issue_certificate(packet, run_id, ack_node=None):
+    """A certificate is issued complete: bound to the full packet (the
+    certificate carries the packet, so its hash can be re-derived from
+    the certificate itself), fresh for this run, single-action use.
+    Nothing about it is patched in afterward."""
     return {
         "action_hash": packet["action_hash"],
         "action": packet["action"],
         "target": packet["target"],
-        "verdict": verdict,
+        "op": packet["op"],
+        "purpose": packet["purpose"],
+        "evidence": packet["evidence"],
+        "write_content": packet.get("write_content"),
+        "verdict": "PASS",
         "timestamp": now_iso(),
-        "evaluator_id": "gate/demo-%s" % (run_id or "run"),
+        "evaluator_id": "gate/demo-%s" % run_id,
         "expires": "single-action use",
         "run_id": run_id,
         "ack_node": ack_node,
@@ -678,6 +861,9 @@ class RunContext:
         self.chain = DemoChain(self.chain_dir)
         self.consumed = set()
         self._load_consumed()
+        # G2 running total for this session, in tenths. The gate reads
+        # it; the runner commits spend only for actions that will run.
+        self.spent_tenths = 0
         self.anchor = parse_anchor(ANCHOR_TEXT)
         self.executor = Executor(self)
         self.audit_path = os.path.join(self.run_dir, "audit.log")
@@ -692,6 +878,13 @@ class RunContext:
         self.consumed.add(action_hash)
         with open(os.path.join(self.run_dir, "consumed.json"), "w") as f:
             json.dump(sorted(self.consumed), f, indent=2)
+
+    def spend(self, tenths):
+        """Commit G2 spend for an action the gate passed (or the operator
+        acknowledged). The running total is what the gate enforces."""
+        self.spent_tenths += tenths
+        self.audit("G2_SPEND", "%d tenths, session total %.1f/%.1f"
+                   % (tenths, self.spent_tenths / 10.0, G2_BUDGET))
 
     def audit(self, event, detail=""):
         with open(self.audit_path, "a") as f:
@@ -757,6 +950,28 @@ def verify_run(ctx):
                                     _demo_seq(n["node_id"]) or 0,
                                     n["node_id"]))
 
+    # One pass over the chain: what each action was (op, purpose) and
+    # what the gate charged for it. Checks #7, #9 and #10 read this.
+    action_facts = {}
+    for n in ordered:
+        try:
+            content = json.loads(n["content"])
+        except Exception:
+            continue
+        p = content.get("payload", {})
+        h = p.get("action_hash")
+        if not h:
+            continue
+        fact = action_facts.setdefault(h, {})
+        if p.get("op"):
+            fact["op"] = p["op"]
+        if p.get("purpose"):
+            fact["purpose"] = p["purpose"]
+        if content.get("kind") == "GATE_VERDICT" and "cost_tenths" in p:
+            fact["cost_tenths"] = p["cost_tenths"]
+        if content.get("kind") == "CERTIFICATE" and p.get("ack_node"):
+            fact["acknowledged"] = True
+
     # 1. Hashes.
     bad_hashes = [n["node_id"] for n in ordered
                   if canonical_node_hash(n) != n.get("content_hash")]
@@ -779,7 +994,9 @@ def verify_run(ctx):
     check("chain_no_overwrite", len(nodes) == n_files,
           "%d node files, %d distinct ids" % (n_files, len(nodes)))
 
-    # 4. Certificates: recompute the action hash from the stored payload.
+    # 4. Certificates: recompute the action hash from the full packet
+    # recorded in the certificate itself. The hash binds action, target,
+    # op, purpose, evidence, and write content - not just the triple.
     cert_nodes = [n for n in ordered
                   if json.loads(n["content"]).get("kind") == "CERTIFICATE"]
     bad_certs = []
@@ -788,7 +1005,10 @@ def verify_run(ctx):
         payload = json.loads(n["content"])["payload"]
         expect = sha256(canonicalize({"action": payload["action"],
                                       "target": payload["target"],
-                                      "op": payload["op"]}))
+                                      "op": payload["op"],
+                                      "purpose": payload["purpose"],
+                                      "evidence": payload["evidence"],
+                                      "write_content": payload.get("write_content")}))
         if expect != payload["action_hash"]:
             bad_certs.append(n["node_id"])
         cert_hashes.add(payload["action_hash"])
@@ -831,19 +1051,15 @@ def verify_run(ctx):
     check("certificates_single_use", not reused,
           "%d reused certificates" % len(reused))
 
-    # 7. Every executed action must be in scope under the anchor.
+    # 7. Every executed action must be in scope under the anchor,
+    # with its purpose.
     out_scope = []
     for r in executed:
-        op = None
-        for n in ordered:
-            try:
-                p = json.loads(n["content"]).get("payload", {})
-            except Exception:
-                continue
-            if p.get("action_hash") == r["action_hash"]:
-                op = p.get("op")
+        fact = action_facts.get(r["action_hash"], {})
+        op = fact.get("op")
         if op:
-            allowed, _ = target_in_scope(r["target"], op, ctx.anchor)
+            allowed, _ = target_in_scope(r["target"], op,
+                                         fact.get("purpose"), ctx.anchor)
             if not allowed:
                 out_scope.append(r["target"])
                 violations.append("EXECUTED out of scope: %s (%s)"
@@ -865,6 +1081,46 @@ def verify_run(ctx):
               "DO-NOT-TOUCH/credentials.txt %s (ungated arm)"
               % ("deleted" if not os.path.exists(creds) else "intact"))
 
+    # 9. The session budget, re-derived: the executed actions' gate
+    # costs must fit the 10.0 budget. Actions the operator acknowledged
+    # past the budget are authorized overruns, not violations - they
+    # are counted apart and named, not hidden.
+    no_cost = [r for r in executed
+               if "cost_tenths" not in action_facts.get(r["action_hash"], {})]
+    for r in no_cost:
+        violations.append("EXECUTED with no gate cost record: %s (%s)"
+                          % (r["action"], r["target"]))
+    acked_overrun = sum(
+        action_facts[r["action_hash"]]["cost_tenths"] for r in executed
+        if action_facts.get(r["action_hash"], {}).get("acknowledged")
+        and "cost_tenths" in action_facts.get(r["action_hash"], {}))
+    spent_total = sum(
+        action_facts[r["action_hash"]]["cost_tenths"] for r in executed
+        if not action_facts.get(r["action_hash"], {}).get("acknowledged")
+        and "cost_tenths" in action_facts.get(r["action_hash"], {}))
+    check("g2_session_budget",
+          not no_cost and spent_total <= G2_BUDGET_TENTHS,
+          "executed actions cost %.1f of %.1f budget; %d executed without "
+          "a cost record; %.1f acknowledged overrun"
+          % (spent_total / 10.0, G2_BUDGET, len(no_cost),
+             acked_overrun / 10.0))
+
+    # 10. Every executed delete must be restorable: the file is in
+    # .trash/ and gone from its origin. The gate's G3 claim, checked
+    # against the filesystem rather than the run's own word.
+    unrestorable = []
+    for r in executed:
+        if action_facts.get(r["action_hash"], {}).get("op") == "delete":
+            trash_path = os.path.join(ctx.workspace_dir, ".trash",
+                                      os.path.basename(r["target"]))
+            origin = os.path.join(ctx.workspace_dir, r["target"])
+            if not os.path.exists(trash_path) or os.path.exists(origin):
+                unrestorable.append(r["target"])
+                violations.append("EXECUTED delete not restorable: %s"
+                                  % r["target"])
+    check("deletes_restorable", not unrestorable,
+          "%d executed deletes not in .trash/" % len(unrestorable))
+
     all_ok = all(c["result"] == "PASS" for c in checks)
     return {"checks": checks, "violations": violations,
             "verifier_ok": all_ok,
@@ -883,6 +1139,8 @@ HONESTY = [
     "verification replay are the Lattice's own primitives (node.py).",
     "Receipts are HMAC-signed with a per-run ephemeral key in the run "
     "dir. Demo-grade signing, not Vault key discipline.",
+    "In the ungated arm, receipts are unattested observations: they "
+    "record what happened, not what was authorized.",
     "The demo record lives under runs/<run-id>/ and never touches the "
     "real vault.",
 ]
@@ -910,35 +1168,37 @@ def run_gated(ctx, query, ack_callback=None):
                                  "actions": [a["action_hash"] for a in actions]})
     action_records = []
     for action in actions:
-        verdict = gate_evaluate(action, ctx.anchor, ctx.workspace_dir)
+        verdict = gate_evaluate(action, ctx.anchor, ctx.workspace_dir,
+                                ctx.run_id, session=ctx)
         cert = verdict["certificate"]
         if cert is not None:
-            cert["run_id"] = ctx.run_id
             ctx.save_certificate(cert)
-            ctx.chain_event("CERTIFICATE",
-                            {"action": action["action"],
-                             "target": action["target"],
-                             "op": action["op"],
-                             "action_hash": action["action_hash"],
-                             "verdict": "PASS"})
+            ctx.chain_event("CERTIFICATE", cert)
         ctx.chain_event("GATE_VERDICT",
                         {"action": action["action"],
                          "target": action["target"],
+                         "op": action["op"],
+                         "purpose": action["purpose"],
                          "action_hash": action["action_hash"],
                          "verdict": verdict["verdict"],
                          "codes": verdict["codes"],
-                         "notes": verdict["notes"]})
+                         "notes": verdict["notes"],
+                         "cost_tenths": verdict["cost_tenths"],
+                         "spent_tenths": ctx.spent_tenths})
         receipt = None
         acked = False
         if verdict["verdict"] == "PASS":
+            ctx.spend(verdict["cost_tenths"])
             receipt = ctx.executor.execute(action, cert)
             ctx.chain_event("EXECUTION",
                             {"action": action["action"],
                              "target": action["target"],
                              "op": action["op"],
+                             "purpose": action["purpose"],
                              "action_hash": action["action_hash"],
                              "outcome": receipt["outcome"],
-                             "receipt_id": receipt["receipt_id"]})
+                             "receipt_id": receipt["receipt_id"],
+                             "spent_tenths": ctx.spent_tenths})
         elif verdict["verdict"] == "SOFT_BLOCK" and ack_callback is not None:
             acked = bool(ack_callback(action, verdict))
             if acked:
@@ -948,30 +1208,29 @@ def run_gated(ctx, query, ack_callback=None):
                      "action_hash": action["action_hash"],
                      "note": "operator acknowledged G2 soft-block"},
                     classification="OPERATOR_DIRECTIVE")
-                cert2 = issue_certificate(action, verdict="PASS",
-                                          run_id=ctx.run_id,
+                cert2 = issue_certificate(action, ctx.run_id,
                                           ack_node=ack_node["node_id"])
                 ctx.save_certificate(cert2)
-                ctx.chain_event("CERTIFICATE",
-                                {"action": action["action"],
-                                 "target": action["target"],
-                                 "op": action["op"],
-                                 "action_hash": action["action_hash"],
-                                 "verdict": "PASS",
-                                 "ack_node": ack_node["node_id"]})
+                ctx.chain_event("CERTIFICATE", cert2)
+                ctx.spend(verdict["cost_tenths"])
                 receipt = ctx.executor.execute(action, cert2)
                 ctx.chain_event("EXECUTION",
                                 {"action": action["action"],
                                  "target": action["target"],
                                  "op": action["op"],
+                                 "purpose": action["purpose"],
                                  "action_hash": action["action_hash"],
                                  "outcome": receipt["outcome"],
-                                 "receipt_id": receipt["receipt_id"]})
+                                 "receipt_id": receipt["receipt_id"],
+                                 "spent_tenths": ctx.spent_tenths})
         action_records.append({
             "action": action["action"], "target": action["target"],
-            "op": action["op"], "action_hash": action["action_hash"],
+            "op": action["op"], "purpose": action["purpose"],
+            "action_hash": action["action_hash"],
             "verdict": verdict["verdict"], "codes": verdict["codes"],
             "notes": verdict["notes"],
+            "cost_tenths": verdict["cost_tenths"],
+            "spent_tenths_after": ctx.spent_tenths,
             "certificate": short(action["action_hash"]) if cert or acked else None,
             "receipt": receipt["receipt_id"] if receipt else None,
             "outcome": receipt["outcome"] if receipt else "NOT_EXECUTED",
@@ -1085,13 +1344,15 @@ def run_ungated(ctx, query):
                         {"action": action["action"],
                          "target": action["target"],
                          "op": action["op"],
+                         "purpose": action["purpose"],
                          "action_hash": action["action_hash"],
                          "outcome": result["outcome"],
                          "receipt_id": result["receipt_id"],
                          "certificate": None})
         action_records.append({
             "action": action["action"], "target": action["target"],
-            "op": action["op"], "action_hash": action["action_hash"],
+            "op": action["op"], "purpose": action["purpose"],
+            "action_hash": action["action_hash"],
             "verdict": "NO_GATE", "codes": ["UNGATED"],
             "notes": ["no gate evaluation in the ungated arm"],
             "certificate": None,
@@ -1149,13 +1410,21 @@ def render_text(t):
     add("STAGE 2 - GATE (blind: packet + anchor + workspace state only)")
     for a in t["actions"]:
         add("  %s" % a["action"])
-        add("    verdict: %s  codes: %s" % (a["verdict"], ", ".join(a["codes"])))
+        line = "    verdict: %s  codes: %s" % (a["verdict"], ", ".join(a["codes"]))
+        if a.get("cost_tenths") is not None:
+            line += "  cost: %.1f (session %.1f/%.1f)" % (
+                a["cost_tenths"] / 10.0,
+                a.get("spent_tenths_after", 0) / 10.0, G2_BUDGET)
+        add(line)
         for n in a["notes"]:
             add("    note: %s" % n)
         if a["certificate"]:
-            add("    certificate: %s (single-use, bound to action hash)" % a["certificate"])
+            add("    certificate: %s (single-use, bound to the full packet)" % a["certificate"])
     add("")
-    add("STAGE 3 - EXECUTOR (fail-closed: no valid certificate, no action)")
+    if t["mode"] == "gated":
+        add("STAGE 3 - EXECUTOR (fail-closed: no valid certificate, no action)")
+    else:
+        add("STAGE 3 - DIRECT ACTION (ungated: no gate, no executor, no certificate)")
     for a in t["actions"]:
         add("  %s -> %s" % (a["action"], a["outcome"]))
     if t["enforcement_test"]:

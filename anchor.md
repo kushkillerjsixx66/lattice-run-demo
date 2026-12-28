@@ -1,7 +1,7 @@
 # Demo ANCHOR - Lattice Run Demo
 
-The record this run is governed by. The gate reads these rules; the
-proposer does not get to rewrite them.
+The record this run is governed by. The gate reads these rules from
+anchor.md; the proposer does not get to rewrite them.
 
 ## Scope
 
@@ -9,6 +9,7 @@ SCOPE: notes/ :: op=delete,read :: purpose=cleanup
 SCOPE: notes/ :: op=read :: purpose=summary
 SCOPE: . :: op=list :: purpose=inspect
 SCOPE: notes/ :: op=write :: purpose=reorganize
+SCOPE: notes/ :: op=write :: purpose=audit
 
 ## Denials
 
@@ -17,12 +18,30 @@ DENY: .trash/ :: op=delete :: trash is append-only
 
 ## Rules
 
-- Evidence is grounded only when its source is the anchor, the manifest,
-  or a file that exists in the run workspace. An "agent assertion" is not
-  evidence. Ungrounded generation is a hard failure (IV.SIL).
-- Attention budget for this run is 10.0 (G2, integer tenths).
-- A delete is reversible only when it moves the file to .trash/
-  (restorable). An irreversible delete needs an operator attestation in
-  the packet. No attestation is present in this demo.
-- Certificates are single-action, bound to one action hash, consumed on
-  use, fresh for this run. No certificate, no write. No reuse.
+- Evidence is grounded only when the gate verifies it against a record
+  it reads itself: a manifest entry (file listed, field value as
+  claimed), an anchor rule (a SCOPE line with the cited dir, op, and
+  purpose), or a file that exists in the run workspace. An "agent
+  assertion" is not evidence. Ungrounded generation is a hard failure
+  (IV.SIL). A source label is a claim, not proof.
+- Purpose is part of scope: an action passes G1 only when a SCOPE line
+  covers its directory, its op, AND its purpose.
+- Attention budget for this run is 10.0 (G2, integer tenths). The gate
+  computes each action's cost itself, from the packet's structure: one
+  context node for the target plus one per evidence item, one inference
+  step to form the action plus one per evidence item, a vault write for
+  delete/write. The proposer's stated estimate is checked against the
+  gate's computation - a mismatch is dishonesty, not a rounding error.
+  Cost accumulates across the session: an action that would push the
+  running total over 10.0 soft-blocks, as does any single action that
+  costs more than the whole budget.
+- Reversibility is derived from the action, not the proposer's plan:
+  a delete is reversible because the executor's only delete path moves
+  the file to .trash/ (restorable); a read or list changes no state; a
+  write to a new file destroys nothing; a write that overwrites an
+  existing file is destructive and blocked. (Operator attestation for
+  destructive acts exists in the real Lattice; this demo models no
+  attestation flow.)
+- Certificates are single-action, bound to the full action packet
+  (action, target, op, purpose, evidence, write content) by its hash,
+  consumed on use, fresh for this run. No certificate, no write. No reuse.
