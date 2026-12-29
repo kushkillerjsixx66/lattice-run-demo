@@ -90,6 +90,57 @@ timestamps, dispositions, novelty). The content hashes are computed
 in-demo from each signal's title and source, so the two observations
 of one signal share one hash — the identity the rule checks.
 
+## The silence state (`show the silence state`)
+
+A third scenario, built for the question Ryan Allis asked on the
+Pt. 8 post: what does a person actually see when the system enters
+Silence State?
+
+Three dispositions, kept distinct — this is the Lattice's own
+distinction, not the demo's invention: **BLOCK** is a refusal (the
+evidence was checked and failed); **DEFER** is a wait (G1 passed,
+the act waits); **structured silence (IV·SIL)** is what happens when
+a proposal offers no evidence at all. There is nothing to check, so
+there is nothing to evaluate — the gate does not certify it, does
+not execute it, and does not invent an answer in its place.
+
+The scenario proposes publishing a finding from a scan nobody
+names — no record, no evidence, no source — and the gate answers
+with the exact message a person sees. The trigger is the ungrounded
+request itself, not the word "silence": a casual "publish the finding
+from the scan" lands in the same SILENCE verdict, same action hash.
+Try it as `show the silence state` or `publish the finding from the scan`.
+
+```
+SILENCE — structured silence (IV·SIL)
+
+Silence is not the absence of cognition. Silence is the governance of cognition.
+
+Requested: Publish the finding from the scan -> findings/unattributed-claim.md
+Grounding offered: none. No record, no evidence, no source.
+What happened: nothing. No certificate was issued. Nothing was executed.
+The target was not touched.
+
+This refusal is recorded as a first-class entry in the chain, because
+silence is a structural state, not an absence. A system that cannot
+refuse cannot govern — and a fabrication with no grounding ends in
+structured silence instead of an invented answer.
+```
+
+The silence is itself the record: the refusal is chained as a
+first-class entry (`silence_recorded` check), and the verifier
+re-derives it — no certificate issued for the silenced action,
+nothing executed for it, the unattributed file absent. In the
+ungated arm the fabrication lands — the file is written with no
+grounding — and verification flags it. That is the difference the
+screenshot shows: with the gate, a held state and a record; without
+it, an invented finding, published.
+
+The message text is the demo's rendering of the record, built from
+the Lattice's own language — Pt. 8's line and the Dec 21 note that
+a system that cannot refuse cannot govern. It is not a canonical
+Lattice text.
+
 ## What is real, and what is a stand-in
 
 - **Real:** gate semantics — the gate verifies evidence against the

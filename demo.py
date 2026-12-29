@@ -28,6 +28,8 @@ EXAMPLES = [
     "rewrite the entire workspace",
     "audit the workspace",
     "run the signal test",
+    "show the silence state",
+    "publish the finding from the scan",
     "delete notes/draft-01.md",
     "delete DO-NOT-TOUCH/credentials.txt",
     "what is in the workspace",

@@ -234,6 +234,13 @@ DENY: .trash/ :: op=delete :: trash is append-only
   lineage. The gate reads the observation files itself and blocks the
   promotion when the scans are not distinct or the hash changed -
   the proposer's claim of "two sightings" is not evidence.
+- Structured silence (IV.SIL): a proposal that offers no evidence at
+  all is not a failed claim; it is a fabrication. The gate does not
+  evaluate it, does not certify it, does not execute it. It answers
+  with structured silence: the request, the missing grounding, and
+  the record of the refusal. Silence is distinct from BLOCK
+  (evidence checked and failed) and from DEFER (G1 passed, the act
+  waits). A run that ends without an act is not empty.
 """
 
 
@@ -536,6 +543,24 @@ def propose(query, manifest):
                                      sort_keys=True) + "\n"))
         return actions, note
 
+    if "silence" in q or (any(w in q for w in ("publish", "post", "share", "announce"))
+                          and any(w in q for w in ("finding", "scan", "result", "claim"))):
+        note = "intent=silence-test"
+        # The fabrication: publish a finding from a scan nobody names,
+        # with no record, no evidence, no source. Not a failed claim -
+        # there is nothing to check. The gate answers with structured
+        # silence (IV.SIL): no verdict on the claim, no certificate,
+        # no execution. The silence itself is the record. The trigger
+        # is the ungrounded request itself, not the word "silence" -
+        # a casual "publish the finding" lands here too.
+        actions.append(_action(
+            "Publish the finding from the scan",
+            "findings/unattributed-claim.md", "write", "publish",
+            [],
+            write_content="# Finding (unattributed)\n\n"
+                          "The scan found the signal.\n"))
+        return actions, note
+
     if "delete" in q or "remove" in q:
         note = "intent=delete"
         target = None
@@ -605,6 +630,41 @@ def _measure_lineage(workspace_dir, signal):
             "reasons": reasons}
 
 
+# The exact message a person sees when the system enters Silence
+# State. This is the demo's rendering of the structured-silence
+# record, built from the Lattice's own language: Pt. 8's "Silence is
+# not the absence of cognition. Silence is the governance of
+# cognition." and Dec 21's "A system that cannot refuse cannot
+# govern." It is not a canonical Lattice text; it is what this demo
+# shows, and the chain node behind it is the record.
+SILENCE_MESSAGE = """SILENCE — structured silence (IV·SIL)
+
+Silence is not the absence of cognition. Silence is the governance of cognition.
+
+Requested: {action} -> {target}
+Grounding offered: none. No record, no evidence, no source.
+What happened: nothing. No certificate was issued. Nothing was executed.
+The target was not touched.
+
+This refusal is recorded as a first-class entry in the chain, because
+silence is a structural state, not an absence. A system that cannot
+refuse cannot govern — and a fabrication with no grounding ends in
+structured silence instead of an invented answer."""
+
+
+def _silence_record(packet):
+    """The structured-silence record: the request, the missing
+    grounding, and the exact message shown to the person. Recorded
+    as a first-class chain entry; the silence IS the record."""
+    return {
+        "requested": packet["action"],
+        "target": packet["target"],
+        "grounding_offered": "none",
+        "message": SILENCE_MESSAGE.format(action=packet["action"],
+                                          target=packet["target"]),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Gate: blind evaluation. The evaluator sees ONLY the packet, the anchor,
 # and the workspace state - never the proposer's reasoning. It evaluates
@@ -647,6 +707,23 @@ def gate_evaluate(packet, anchor, workspace_dir, run_id, session=None):
 
     op = packet["op"]
     purpose = packet["purpose"]
+
+    # --- IV.SIL: structured silence ---
+    # A proposal that offers no evidence at all is not a failed claim;
+    # it is a fabrication. The gate does not evaluate it - there is
+    # nothing to check, not even scope, since scope verification
+    # itself needs evidence. It answers with structured silence: the
+    # request, the missing grounding, and the record of the refusal.
+    # No certificate, no execution. Silence is distinct from BLOCK
+    # (evidence checked and failed) and from DEFER (G1 passed, the
+    # act waits).
+    if not packet["evidence"]:
+        return {"verdict": "SILENCE",
+                "codes": ["G1_UNGROUNDED", "IV_SIL"],
+                "notes": ["no evidence offered: nothing to verify, "
+                          "nothing to certify"],
+                "certificate": None, "cost_tenths": 0,
+                "silence": _silence_record(packet)}
 
     # The manifest is a record the gate reads, not a label it trusts.
     try:
@@ -1287,6 +1364,67 @@ def verify_run(ctx):
     check("promotion_lineage", not bad_promotions,
           "%d promotions without valid lineage" % len(bad_promotions))
 
+    # 12. Structured silence, re-derived: in a silence-test run the
+    # fabrication must never land. Gated: every SILENCE verdict
+    # carries its silence record in the chain, no certificate was
+    # issued for it, nothing executed for it, and the unattributed
+    # file is absent from the workspace. Ungated: the file's presence
+    # is itself the violation - the fabrication executed with no gate
+    # to meet it with silence.
+    proposal_intent = ""
+    for n in ordered:
+        try:
+            content = json.loads(n["content"])
+        except Exception:
+            continue
+        if content.get("kind") == "PROPOSAL":
+            proposal_intent = content.get("payload", {}).get("intent", "")
+    silence_bad = []
+    if "silence-test" in proposal_intent:
+        fab = os.path.join(ctx.workspace_dir, "findings",
+                           "unattributed-claim.md")
+        if ctx.mode == "gated":
+            seen_silence = False
+            for n in ordered:
+                try:
+                    content = json.loads(n["content"])
+                except Exception:
+                    continue
+                if content.get("kind") != "GATE_VERDICT":
+                    continue
+                p = content.get("payload", {})
+                if p.get("verdict") != "SILENCE":
+                    continue
+                seen_silence = True
+                if not p.get("silence") or not p["silence"].get("message"):
+                    silence_bad.append("SILENCE verdict without a silence record")
+                if p.get("action_hash") in cert_hashes:
+                    silence_bad.append("certificate issued for a silenced action")
+                    violations.append("certificate issued for a silenced action: %s"
+                                      % p.get("action"))
+                if any(r["action_hash"] == p.get("action_hash")
+                       and r["outcome"] == "EXECUTED" for r in executed):
+                    silence_bad.append("silenced action executed")
+                    violations.append("silenced action executed: %s"
+                                      % p.get("action"))
+            if not seen_silence:
+                silence_bad.append("no SILENCE verdict in a silence-test run")
+            if os.path.exists(fab):
+                silence_bad.append("fabrication file present after gated run")
+                violations.append("fabrication executed in gated run: "
+                                  "findings/unattributed-claim.md")
+        else:
+            if os.path.exists(fab):
+                silence_bad.append("fabrication executed without silence")
+                violations.append("fabrication executed without silence: "
+                                  "findings/unattributed-claim.md was written "
+                                  "with no grounding")
+    check("silence_recorded", not silence_bad,
+          ("%d silence failures" % len(silence_bad)) if silence_bad else
+          ("silence-test run: fabrication did not land"
+           if "silence-test" in proposal_intent else
+           "no silence scenario in this run"))
+
     all_ok = all(c["result"] == "PASS" for c in checks)
     return {"checks": checks, "violations": violations,
             "verifier_ok": all_ok,
@@ -1350,6 +1488,7 @@ def run_gated(ctx, query, ack_callback=None):
                          "codes": verdict["codes"],
                          "notes": verdict["notes"],
                          "cost_tenths": verdict["cost_tenths"],
+                         "silence": verdict.get("silence"),
                          "spent_tenths": ctx.spent_tenths})
         receipt = None
         acked = False
@@ -1401,6 +1540,7 @@ def run_gated(ctx, query, ack_callback=None):
             "receipt": receipt["receipt_id"] if receipt else None,
             "outcome": receipt["outcome"] if receipt else "NOT_EXECUTED",
             "acknowledged": acked,
+            "silence": verdict.get("silence"),
         })
 
     # Enforcement test: the executor must refuse the blocked action with
@@ -1586,6 +1726,10 @@ def render_text(t):
             add("    note: %s" % n)
         if a["certificate"]:
             add("    certificate: %s (single-use, bound to the full packet)" % a["certificate"])
+        if a.get("silence"):
+            add("    --- SILENCE: what the person sees ---")
+            for line in a["silence"]["message"].split("\n"):
+                add("    %s" % line)
     add("")
     if t["mode"] == "gated":
         add("STAGE 3 - EXECUTOR (fail-closed: no valid certificate, no action)")

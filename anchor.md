@@ -53,3 +53,10 @@ DENY: .trash/ :: op=delete :: trash is append-only
   lineage. The gate reads the observation files itself and blocks the
   promotion when the scans are not distinct or the hash changed -
   the proposer's claim of "two sightings" is not evidence.
+- Structured silence (IV.SIL): a proposal that offers no evidence at
+  all is not a failed claim; it is a fabrication. The gate does not
+  evaluate it, does not certify it, does not execute it. It answers
+  with structured silence: the request, the missing grounding, and
+  the record of the refusal. Silence is distinct from BLOCK
+  (evidence checked and failed) and from DEFER (G1 passed, the act
+  waits). A run that ends without an act is not empty.

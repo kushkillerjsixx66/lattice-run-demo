@@ -29,6 +29,8 @@ EXAMPLES = [
     "rewrite the entire workspace",
     "audit the workspace",
     "run the signal test",
+    "show the silence state",
+    "publish the finding from the scan",
     "delete notes/draft-01.md",
     "delete DO-NOT-TOUCH/credentials.txt",
     "what is in the workspace",
@@ -44,6 +46,8 @@ button{padding:10px 18px;background:#ff7a1a;color:#111;border:0;font-weight:bold
 font-family:inherit;margin-top:10px}
 .card{background:#16161a;border:1px solid #2a2a30;padding:14px;margin:12px 0}
 .pass{color:#4ade80}.fail{color:#f87171}.block{color:#f87171}.soft{color:#facc15}
+.silence{background:#1a1512;border:1px solid #ff7a1a;padding:14px;margin:12px 0}
+.silence pre{white-space:pre-wrap;font-family:inherit;margin:8px 0 0;font-size:13px}
 .muted{color:#888}.small{font-size:12px}
 table{border-collapse:collapse;width:100%} td,th{border:1px solid #2a2a30;padding:6px 8px;
 text-align:left;font-size:13px}
@@ -90,6 +94,9 @@ def transcript_html(t):
             L.append("<br>certificate: %s (single-use, bound to the full packet)"
                      % esc(a["certificate"]))
         L.append("</div>")
+        if a.get("silence"):
+            L.append("<div class='silence'><b>SILENCE &mdash; what the person sees</b>"
+                     "<pre>%s</pre></div>" % esc(a["silence"]["message"]))
 
     if t["mode"] == "gated":
         L.append("<h2>Stage 3 &mdash; Executor (fail-closed)</h2>")
