@@ -182,4 +182,6 @@ This demo is one stop. The trail keeps going:
 - The eggs live at https://www.are.na/jeremy-sebastian/crumbs-8z2bmzyvnmm —
   small things left along the way, each one leading somewhere.
 - The live tool surface is Vara: https://vara-mcp-server.vercel.app/docs
+- In Uncertainty — a question is waiting:
+  https://muse.ai/s/in-uncertainty-xfxd6xyxcwdtnjxf/4GAPLe1W5-gcisf-vkWOH9bRPAV8vVSLZbq0ftKB7Bk
 - The gate's own source of truth is `anchor.md` in this repo.
