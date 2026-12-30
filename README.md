@@ -174,3 +174,12 @@ Lattice text.
 Python 3, stdlib only. The local Lattice node at `~/workspace/lattice/node.py`
 is used when present (its hash and G2 constants); identical fallbacks are
 built in and the run record says which path was taken.
+
+## Crumbs
+
+This demo is one stop. The trail keeps going:
+
+- The eggs live at https://www.are.na/jeremy-sebastian/crumbs-8z2bmzyvnmm —
+  small things left along the way, each one leading somewhere.
+- The live tool surface is Vara: https://vara-mcp-server.vercel.app/docs
+- The gate's own source of truth is `anchor.md` in this repo.
